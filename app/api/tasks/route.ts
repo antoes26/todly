@@ -95,7 +95,15 @@ export async function POST(request: Request) {
       // Reserve historical names as well: reusing aliases or tombstones could revive old tasks.
       if (state.tasks.some(t => t.project.toLocaleLowerCase("it") === name.toLocaleLowerCase("it")) || Object.keys(state.settings).some(n => n.toLocaleLowerCase("it") === name.toLocaleLowerCase("it")) || [...state.renames.keys()].some(n => n.toLocaleLowerCase("it") === name.toLocaleLowerCase("it"))) return json({ error: "Questo nome è già utilizzato. Scegline un altro." }, { status: 409 });
       const settings: AreaSettings = { color: payload.color.toLowerCase() };
-      await metadataStatement(user.userId, `area-settings:${name}`, { kind: "areaSettings", name, settings }).run();
+      const parent = payload.projectId ? state.projects.find(p => p.id === payload.projectId && !p.archived) : undefined;
+      if (payload.projectId && !parent) return json({ error: "Progetto non trovato." }, { status: 404 });
+      const areaStatement = metadataStatement(user.userId, `area-settings:${name}`, { kind: "areaSettings", name, settings });
+      if (parent) {
+        const updated = { ...parent, kind: "todlyProject", areaNames: [...new Set([...(parent.areaNames ?? []), name])] };
+        await database().batch([areaStatement, metadataStatement(user.userId, `todly-project:${parent.id}`, updated)]);
+        return json({ project: name, settings, parent: updated }, { status: 201 });
+      }
+      await areaStatement.run();
       return json({ project: name, settings }, { status: 201 });
     }
     if (payload.action && ["renameProject", "pinProject", "archiveProject", "deleteProject"].includes(payload.action)) {
