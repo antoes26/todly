@@ -48,11 +48,23 @@ export async function pluginRequest(request: Request, origin: string): Promise<R
         (p.has("resource") && p.get("resource") !== resource) || (p.has("scope") && p.get("scope") !== scope))
       return json({error:"invalid_request"},400);
     const user = await getAppUser();
-    const html = (body: string) => new Response('<!doctype html><html lang="it"><meta charset="utf-8"><title>Collega Todly</title><main>'+body+'</main></html>',{headers:{
-      "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'","Referrer-Policy":"no-referrer"}});
+    const html = (body: string, extra: Record<string,string> = {}) => new Response('<!doctype html><html lang="it"><meta charset="utf-8"><title>Collega Todly</title><main>'+body+'</main></html>',{headers:{
+      "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'","Referrer-Policy":"same-origin", ...extra}});
     if (!user) return html('<p>Apri Todly in una nuova scheda e accedi. Poi torna qui e aggiorna la pagina.</p><a href="/" target="_blank" rel="noopener">Apri Todly</a>');
-    if (request.method === "GET") return html('<h1>Collega Todly a ChatGPT</h1><p>Autorizzi ChatGPT a cercare le tue aree e creare attività nel tuo account Todly.</p><form method="post"><button>Autorizza</button></form>');
-    if (request.method !== "POST" || request.headers.get("origin") !== origin) return json({error:"access_denied"},403);
+    // Bind consent to this browser and this exact OAuth request, including the PKCE challenge.
+    const cookie = "__Host-todly-consent-" + (await hash(url.search)).slice(0,22);
+    const cookieOptions = "; Path=/; Secure; HttpOnly; SameSite=Strict";
+    if (request.method === "GET") {
+      const csrf = secret();
+      return html(`<h1>Collega Todly a ChatGPT</h1><p>Autorizzi ChatGPT a cercare le tue aree e creare attività nel tuo account Todly.</p><form method="post"><input type="hidden" name="consent" value="${csrf}"><button>Autorizza</button></form>`,
+        {"Set-Cookie": cookie + "=" + csrf + cookieOptions + "; Max-Age=600"});
+    }
+    const source = request.headers.get("origin");
+    if (request.method !== "POST" || (source && source !== "null" && source !== origin) ||
+        request.headers.get("sec-fetch-site") === "cross-site") return json({error:"access_denied"},403);
+    const expected = (request.headers.get("cookie") ?? "").split(/;\s*/).find(entry => entry.startsWith(cookie+"="))?.slice(cookie.length+1);
+    const submitted = (await request.formData().catch(()=>null))?.get("consent");
+    if (!expected || !/^[a-f0-9-]{72}$/.test(expected) || submitted !== expected) return json({error:"access_denied"},403);
     const db = database();
     await db.prepare("CREATE TABLE IF NOT EXISTS plugin_grants (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, challenge TEXT, expires INTEGER NOT NULL)").run();
     const code = secret();
@@ -62,7 +74,7 @@ export async function pluginRequest(request: Request, origin: string): Promise<R
     callback.searchParams.set("code",code);
     callback.searchParams.set("iss",origin);
     if (p.has("state")) callback.searchParams.set("state",p.get("state")!);
-    return new Response(null,{status:303,headers:{Location:callback.href,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+    return new Response(null,{status:303,headers:{Location:callback.href,"Set-Cookie":cookie+"="+cookieOptions+"; Max-Age=0","Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
   }
   if (url.pathname === "/plugin/token") {
     if (request.method !== "POST") return json({error:"invalid_request"},405);
