@@ -1,3 +1,4 @@
+import { isPluginPath, pluginRequest } from "./lib/chatgpt-plugin";
 import handler from "vinext/server/fetch-handler";
 import { createServerClient, parseCookieHeader, serializeCookieHeader } from "@supabase/ssr";
 import { readAuthConfig, isSameOriginWrite } from "./lib/auth-config";
@@ -23,7 +24,9 @@ export default {
     const config = readAuthConfig(env as unknown as Record<string, unknown>, request.url);
     const url = new URL(request.url);
     const protectedPath = url.pathname === "/" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/");
-    if (!isSameOriginWrite(request, config?.origin ?? url.origin)) {
+    const plugin = isPluginPath(url.pathname);
+    if (plugin && (!config || url.origin !== (env as unknown as Record<string,unknown>).APP_URL)) return new Response(null, {status: 404});
+    if (!plugin && !isSameOriginWrite(request, config?.origin ?? url.origin)) {
       return Response.json({ error: "Richiesta non autorizzata." }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
     const outgoingCookies: string[] = [];
@@ -41,7 +44,7 @@ export default {
         },
       },
     }) : null;
-    const response = await runWithAuth({ client, config, peekUserId: url.pathname === "/" || url.pathname === "/api/tasks" ? peekSessionUserId(jar) : null }, () => handler.fetch(request, env, ctx));
+    const response = await runWithAuth({ client, config, peekUserId: url.pathname === "/" || url.pathname === "/api/tasks" ? peekSessionUserId(jar) : null }, () => plugin && config ? pluginRequest(request, config.origin).catch(() => Response.json({error:"Servizio Todly temporaneamente non disponibile."}, {status:503,headers:{"Cache-Control":"no-store"}})) : handler.fetch(request, env, ctx));
     const headers = new Headers(response.headers);
     for (const cookie of outgoingCookies) headers.append("Set-Cookie", cookie);
     if (protectedPath || outgoingCookies.length) {
