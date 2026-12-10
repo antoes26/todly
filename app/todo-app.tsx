@@ -251,7 +251,7 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
       </nav>
         <div className="sidebar-bottom"><div className="user-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="user-info"><strong>{displayName.split("@")[0]}</strong><span>Il tuo account</span></div><button type="button" onClick={() => void signOut()} disabled={saving} className="logout" aria-label="Esci"><LogOut size={17}/></button></div>
     </aside>
-    {pullIndicator&&<div className={`pull-refresh-indicator ${pullIndicator.pane==="menu"?"in-menu":""}`} role="status">{pullIndicator.label}</div>}
+    {pullIndicator&&<div className={`pull-refresh-indicator ${pullIndicator.pane==="menu"?"in-menu":""}`} data-phase={pullIndicator.phase} role="status"><span className="pull-refresh-wheel" aria-hidden="true"/><span className="pull-refresh-label">{pullIndicator.label}</span></div>}
     {areaDrag&&<div className="area-drag-ghost" style={{left:areaDrag.x+14,top:areaDrag.y+10}} aria-hidden="true">{areaDrag.source.area}</div>}
     {mobileMenu&&<button className="mobile-scrim" onClick={()=>setMobileMenu(false)} aria-label="Chiudi menu"/>}
     <section ref={mainRef} className="main-area">

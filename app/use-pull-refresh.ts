@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 type Pane = "menu" | "content";
-export type PullIndicator = { pane: Pane; label: string };
+export type PullIndicator = { pane: Pane; label: string; phase: "pulling" | "ready" | "loading" | "done" | "error" };
 const threshold = 66;
+const loadingSpace = 46;
+export const elasticPullSpace = (distance: number) => Math.round(Math.min(76, Math.max(0, distance - 7) * .58));
 
 export function pullDirection(dx: number, dy: number) {
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 9) return "waiting";
@@ -35,7 +37,16 @@ export function usePullRefresh(
       }
       return true;
     };
-    const reset = () => { gesture = null; if (!busy) setIndicator(null); };
+    const setSpace = (pane: Pane, pixels: number, tracking = false) => {
+      const element = pane === "menu" ? menu : content;
+      element.toggleAttribute("data-pull-tracking", tracking);
+      element.style.setProperty("--todly-pull-space", pixels + "px");
+    };
+    const reset = () => {
+      if (gesture?.started) setSpace(gesture.pane, 0);
+      gesture = null;
+      if (!busy) setIndicator(null);
+    };
     const start = (event: TouchEvent, pane: Pane) => {
       if (busy || !ready(pane) || event.touches.length !== 1 || !inUnscrolledPane(event, pane)) {
         if (event.touches.length > 1) reset();
@@ -60,9 +71,12 @@ export function usePullRefresh(
       }
       if (event.cancelable) event.preventDefault();
       const armed = dy >= threshold;
-      if (armed !== g.armed || dy >= 9) setIndicator(prev => {
+      const space = elasticPullSpace(dy);
+      setSpace(g.pane, space, true);
+      setIndicator(prev => {
+        if (space < 22) return null;
         const label = armed ? "Rilascia per aggiornare" : "Trascina per aggiornare";
-        return prev?.pane === g.pane && prev.label === label ? prev : { pane: g.pane, label };
+        return prev?.pane === g.pane && prev.label === label ? prev : { pane: g.pane, label, phase: armed ? "ready" : "pulling" };
       });
       g.armed = armed;
     };
@@ -70,13 +84,15 @@ export function usePullRefresh(
       const g = gesture;
       if (!g || !Array.from(event.changedTouches).some(t => t.identifier === g.id)) return;
       gesture = null;
-      if (!g.armed || !ready(g.pane) || busy) { setIndicator(null); return; }
+      if (!g.armed || !ready(g.pane) || busy) { setSpace(g.pane, 0); setIndicator(null); return; }
       busy = true;
-      setIndicator({ pane: g.pane, label: "Aggiornamento…" });
+      setSpace(g.pane, loadingSpace);
+      setIndicator({ pane: g.pane, label: "Aggiornamento…", phase: "loading" });
       void latest.current.reload().catch(() => false).then(ok => {
         busy = false;
         if (!active) return;
-        setIndicator({ pane: g.pane, label: ok ? "Aggiornato" : "Non aggiornato. Riprova." });
+        setSpace(g.pane, 0);
+        setIndicator({ pane: g.pane, label: ok ? "Aggiornato" : "Non aggiornato. Riprova.", phase: ok ? "done" : "error" });
         timer = setTimeout(() => setIndicator(null), 1400);
       });
     };
@@ -92,6 +108,8 @@ export function usePullRefresh(
     return () => {
       active = false;
       clearTimeout(timer);
+      setSpace("menu", 0);
+      setSpace("content", 0);
       menu.removeEventListener("touchstart", startMenu);
       content.removeEventListener("touchstart", startContent);
       for (const pane of [menu, content]) {

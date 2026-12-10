@@ -344,10 +344,23 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .pill-menu button:hover,.pill-menu button:focus-visible{background:#f2f2f2;color:#171717;outline:0}
 .pill-menu button.selected{color:#171717;font-weight:600}
 
-/* Use the in-app refresh gesture only on phone-sized touch screens. */
+/* Mobile pull-to-refresh: a flexible space before the first item, not an overlay banner. */
 .pull-refresh-indicator{display:none}
 @media(max-width:760px){
   html:has(.app-shell),body:has(.app-shell){overscroll-behavior-y:none}
-  .pull-refresh-indicator{display:block;position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:60;padding:7px 13px;border-radius:20px;background:#222;color:#fff;font-size:12px;line-height:1.35;white-space:nowrap;pointer-events:none}
+  .app-shell>.sidebar::before,.app-shell>.main-area::before{content:"";display:block;flex:0 0 auto;height:var(--todly-pull-space,0px);transition:height .18s ease-out;pointer-events:none}
+  .app-shell>[data-pull-tracking]::before{transition:none}
+  .pull-refresh-indicator{display:grid;place-items:center;position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:60;width:28px;height:28px;color:#666;pointer-events:none}
   .pull-refresh-indicator.in-menu{left:min(162px,45vw)}
+  .pull-refresh-wheel{width:20px;height:20px;border:2px solid #dedede;border-top-color:#777;border-radius:50%;box-sizing:border-box}
+  .pull-refresh-indicator[data-phase="pulling"] .pull-refresh-wheel{opacity:.52}
+  .pull-refresh-indicator[data-phase="loading"] .pull-refresh-wheel{animation:todly-pull-spin .72s linear infinite}
+  .pull-refresh-indicator:is([data-phase="done"],[data-phase="error"]) .pull-refresh-wheel{display:none}
+  .pull-refresh-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .pull-refresh-indicator[data-phase="error"] .pull-refresh-label{width:auto;height:auto;overflow:visible;clip-path:none;white-space:nowrap;color:#555;background:#fafafa;border-radius:6px;padding:3px 7px;font-size:12px}
+}
+@keyframes todly-pull-spin{to{transform:rotate(360deg)}}
+@media(max-width:760px) and (prefers-reduced-motion:reduce){
+  .app-shell>.sidebar::before,.app-shell>.main-area::before{transition:none}
+  .pull-refresh-indicator[data-phase="loading"] .pull-refresh-wheel{animation:none}
 }

@@ -3,8 +3,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const ts = require("typescript");
 class Element {
-  constructor(parentElement = null, field = false) { this.parentElement = parentElement; this.field = field; this.scrollTop = 0; this.handlers = new Map(); }
+  constructor(parentElement = null, field = false) { this.parentElement = parentElement; this.field = field; this.scrollTop = 0; this.handlers = new Map(); this.css = {}; this.style = { setProperty: (key, value) => { this.css[key] = value; } }; }
   matches() { return this.field; }
+  toggleAttribute() {}
   addEventListener(name, cb) { this.handlers.set(name, cb); }
   removeEventListener(name) { this.handlers.delete(name); }
   emit(name, x, y, target = this, count = 1) {
@@ -28,7 +29,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/use-pull-refresh.ts",
     useState: () => [null, next => { indicator = typeof next === "function" ? next(indicator) : next; }],
   }),
 });
-const { usePullRefresh, pullDirection } = moduleUnderTest.exports;
+const { usePullRefresh, pullDirection, elasticPullSpace } = moduleUnderTest.exports;
 const menu = new Element(), main = new Element();
 const config = (open, blocked = false) => {
   cleanup?.(); indicator = null;
@@ -41,6 +42,9 @@ const gesture = (pane, x, y, target = pane) => {
 };
 (async () => {
   assert.equal(pullDirection(2, 4), "waiting");
+  assert.equal(elasticPullSpace(-20), 0);
+  assert(elasticPullSpace(60)>elasticPullSpace(30));
+  assert.equal(elasticPullSpace(500), 76);
   assert.equal(pullDirection(40, 35), "cancel");
   assert.equal(pullDirection(0, -50), "cancel");
   config(false);
@@ -57,10 +61,14 @@ const gesture = (pane, x, y, target = pane) => {
   main.emit("touchstart", 10, 10);
   assert.equal(main.emit("touchmove", 13, 94), true);
   assert.equal(indicator.label, "Rilascia per aggiornare");
+  assert.equal(indicator.phase, "ready");
+  assert(parseInt(main.css["--todly-pull-space"]) > 0);
   main.emit("touchend", 13, 94);
   assert.equal(calls, 1);
+  assert.equal(main.css["--todly-pull-space"], "46px");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indicator.label, "Aggiornato");
+  assert.equal(main.css["--todly-pull-space"], "0px");
   config(true);
   menu.scrollTop = 50;
   gesture(menu, 13, 94);
@@ -71,6 +79,7 @@ const gesture = (pane, x, y, target = pane) => {
   assert.equal(calls, 1);
   gesture(menu, 13, 94);
   assert.equal(indicator.pane, "menu");
+  assert.equal(menu.css["--todly-pull-space"], "46px");
   assert.equal(calls, 2);
   config(false, true);
   gesture(main, 13, 94);
