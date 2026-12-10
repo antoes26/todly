@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { useAreaDrag, type AreaDragSource, type AreaDropTarget } from "./use-area-drag";
 import { exportTasksXlsx } from "./export-xlsx";
 import { useSwipeMenu } from "./use-swipe-menu";
+import { usePullRefresh } from "./use-pull-refresh";
 import { CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Clock3, Download, Folder, FolderOpen, LayoutDashboard, ListTodo, LogOut, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Archive, ArchiveRestore, Trash2, Repeat2, ArrowRightLeft, Pencil, Plus, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 
 type TodlyProject = {id:string;name:string;description:string;createdAt:string;areaNames?:string[];pinned?:boolean;archived?:boolean};
@@ -53,7 +54,15 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
   const [todlyProjects,setTodlyProjects]=useState<TodlyProject[]>(initialProjects??[]),[selectedProject,setSelectedProject]=useState<string|null>(null),[expandedFolderProjectId,setExpandedFolderProjectId]=useState<string|null>(null),[creatingProject,setCreatingProject]=useState(false);
   const [error,setError]=useState(""), [saving,setSaving]=useState(false);
   const queue=useRef(new Map<string,Promise<void>>());
-  const sidebarRef=useRef<HTMLElement|null>(null);
+  const sidebarRef=useRef<HTMLElement|null>(null), mainRef=useRef<HTMLElement|null>(null);
+  const taskWrites=useRef({version:0,pending:0});
+  function writeTasks(options:RequestInit){
+    const state=taskWrites.current;
+    state.version++; state.pending++;
+    return fetch("/api/tasks",options).finally(()=>{state.pending--});
+  }
+  const swipeBlocked=modal||areaModal||projectModal||Boolean(areaMenu||taskMenu||todlyProjectMenu);
+  const pullIndicator=usePullRefresh(sidebarRef,mainRef,mobileMenu,swipeBlocked||loading,refreshTasks);
   useSwipeMenu(sidebarRef,mobileMenu,setMobileMenu,modal||areaModal||projectModal||Boolean(areaMenu||taskMenu||todlyProjectMenu));
   async function signOut(){
     if(saving)return;
@@ -61,7 +70,31 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
     try{const response=await fetch("/api/auth",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"signout"})});if(!response.ok)throw new Error("Uscita non riuscita. Riprova.");window.location.assign("/")}catch(e){setError(e instanceof Error?e.message:"Connessione non disponibile.");setSaving(false)}
   }
   async function load(silent=false){if(!silent){setLoading(true);setError("")}try{const r=await fetch("/api/tasks",{cache:"no-store"});const d=await r.json() as {error?:string;tasks?:Task[];areaSettings?:AreaSettings;projects?:TodlyProject[];areaOrder?:string[]};if(!r.ok)throw new Error(d.error||"Caricamento non riuscito");setTasks(d.tasks??[]);setAreaSettings(d.areaSettings??{});setTodlyProjects(d.projects??[]);setAreaOrder(d.areaOrder??[])}catch(e){setError(e instanceof Error?e.message:"Errore di caricamento")}finally{if(!silent)setLoading(false)}}
+  const refreshInFlight=useRef<Promise<boolean>|null>(null);
+  async function refreshTasks():Promise<boolean>{
+    if(refreshInFlight.current)return refreshInFlight.current;
+    const state=taskWrites.current;
+    if(state.pending||queue.current.size)return false;
+    const version=state.version;
+    const run=(async()=>{
+      try{
+        const r=await fetch("/api/tasks",{cache:"no-store"});
+        if(!r.ok)return false;
+        const d=await r.json() as {tasks?:Task[];areaSettings?:AreaSettings;projects?:TodlyProject[];areaOrder?:string[]};
+        if(!Array.isArray(d.tasks)||state.version!==version||state.pending||queue.current.size)return false;
+        setTasks(d.tasks);setAreaSettings(d.areaSettings??{});setTodlyProjects(d.projects??[]);setAreaOrder(d.areaOrder??[]);
+        return true;
+      }catch{return false}
+    })();
+    refreshInFlight.current=run;
+    try{return await run}finally{refreshInFlight.current=null}
+  }
   useEffect(()=>{if(!initialTasks)void load()},[]);
+  useEffect(()=>{
+    const onVisible=()=>{if(document.visibilityState==="visible")void refreshTasks()};
+    document.addEventListener("visibilitychange",onVisible);
+    return()=>document.removeEventListener("visibilitychange",onVisible);
+  },[]);
   useEffect(()=>{
     if(!modal&&!mobileMenu&&!areaModal)return;
     const previous=document.body.style.overflow;
@@ -91,7 +124,7 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
     queue.current.set(key,run);
   }
   function sendTask(next:Task,method:"PATCH"|"POST"){
-    enqueue(next.id,async()=>{const r=await fetch("/api/tasks",{method,headers:{"content-type":"application/json"},body:JSON.stringify(next)});const d=await r.json() as {error?:string;task?:Task};if(!r.ok||!d.task)throw new Error(d.error||"Salvataggio non riuscito");return d.task},(saved,last)=>{if(last)setTasks(p=>p.map(t=>t.id===saved.id?saved:t))},message=>{setError(message);void load(true)});
+    enqueue(next.id,async()=>{const r=await writeTasks({method,headers:{"content-type":"application/json"},body:JSON.stringify(next)});const d=await r.json() as {error?:string;task?:Task};if(!r.ok||!d.task)throw new Error(d.error||"Salvataggio non riuscito");return d.task},(saved,last)=>{if(last)setTasks(p=>p.map(t=>t.id===saved.id?saved:t))},message=>{setError(message);void load(true)});
   }
   function patchTask(change:Task){const next:Task={...change,completedOn:change.priority==="Di routine"&&change.status==="Completato"?todayInRome():null};setError("");setTasks(p=>p.map(t=>t.id===next.id?next:t));sendTask(next,"PATCH")}
   function createTask(input:Partial<Task>){
@@ -101,9 +134,9 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
   }
   function removeTask(id:string){
     setError("");setTasks(p=>p.filter(t=>t.id!==id));
-    enqueue(id,async()=>{const r=await fetch("/api/tasks",{method:"DELETE",headers:{"content-type":"application/json"},body:JSON.stringify({id})});if(!r.ok){const d=await r.json().catch(()=>({})) as {error?:string};throw new Error(d.error||"Eliminazione non riuscita")}},()=>{},message=>{setError(message);void load(true)});
+    enqueue(id,async()=>{const r=await writeTasks({method:"DELETE",headers:{"content-type":"application/json"},body:JSON.stringify({id})});if(!r.ok){const d=await r.json().catch(()=>({})) as {error?:string};throw new Error(d.error||"Eliminazione non riuscita")}},()=>{},message=>{setError(message);void load(true)});
   }
-  async function persist(method:"POST"|"PATCH"|"DELETE",task:Partial<Task>){setSaving(true);setError("");try{const r=await fetch("/api/tasks",{method,headers:{"content-type":"application/json"},body:JSON.stringify(task)});const d=await r.json() as {error?:string;task?:Task};if(!r.ok)throw new Error(d.error||"Salvataggio non riuscito");if(method!=="DELETE"&&!d.task)throw new Error("Risposta di salvataggio non valida");if(method==="DELETE")setTasks(p=>p.filter(t=>t.id!==task.id));else if(method==="POST")setTasks(p=>[d.task as Task,...p]);else setTasks(p=>p.map(t=>t.id===(d.task as Task).id?(d.task as Task):t));setModal(false);setEditing(null)}catch(e){setError(e instanceof Error?e.message:"Errore di salvataggio")}finally{setSaving(false)}}
+  async function persist(method:"POST"|"PATCH"|"DELETE",task:Partial<Task>){setSaving(true);setError("");try{const r=await writeTasks({method,headers:{"content-type":"application/json"},body:JSON.stringify(task)});const d=await r.json() as {error?:string;task?:Task};if(!r.ok)throw new Error(d.error||"Salvataggio non riuscito");if(method!=="DELETE"&&!d.task)throw new Error("Risposta di salvataggio non valida");if(method==="DELETE")setTasks(p=>p.filter(t=>t.id!==task.id));else if(method==="POST")setTasks(p=>[d.task as Task,...p]);else setTasks(p=>p.map(t=>t.id===(d.task as Task).id?(d.task as Task):t));setModal(false);setEditing(null)}catch(e){setError(e instanceof Error?e.message:"Errore di salvataggio")}finally{setSaving(false)}}
   function openEditor(task?:Task){setEditing(task??null);setModal(true)}
   const currentTodlyProject=todlyProjects.find(p=>p.id===selectedProject);
   const heading=view==="overview"?"Panoramica":view==="project"?(currentTodlyProject?.name??"Progetti"):project==="Tutte le aree"?"Tutte le attività":project;
@@ -128,9 +161,9 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
   async function changeProjectArea(area:string,action:"addAreaToTodlyProject"|"removeAreaFromTodlyProject",targetId?:string){
     const id=targetId??selectedProject;if(!id)return;
     setError("");
-    try{const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,id,from:area})});const d=await r.json() as {error?:string;project?:TodlyProject};if(!r.ok||!d.project)throw Error(d.error||"Operazione non riuscita");setTodlyProjects(items=>items.map(p=>p.id===d.project!.id?d.project!:{...p,areaNames:(p.areaNames??[]).filter(n=>n!==area)}))}catch(e){setError(e instanceof Error?e.message:"Operazione non riuscita")}
+    try{const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,id,from:area})});const d=await r.json() as {error?:string;project?:TodlyProject};if(!r.ok||!d.project)throw Error(d.error||"Operazione non riuscita");setTodlyProjects(items=>items.map(p=>p.id===d.project!.id?d.project!:{...p,areaNames:(p.areaNames??[]).filter(n=>n!==area)}))}catch(e){setError(e instanceof Error?e.message:"Operazione non riuscita")}
   }
-  async function postAreaMove(body:object){const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});const d=await r.json() as {error?:string};if(!r.ok)throw Error(d.error||"Spostamento non riuscito")}
+  async function postAreaMove(body:object){const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});const d=await r.json() as {error?:string};if(!r.ok)throw Error(d.error||"Spostamento non riuscito")}
   // Drag and drop of work areas: reorder the list, or move an area into (or out of) a project at a given position.
   function dropArea({area}:AreaDragSource,target:AreaDropTarget){
     const owner=todlyProjects.find(p=>(p.areaNames??[]).includes(area));
@@ -157,7 +190,7 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
   }
   const {drag:areaDrag,target:areaDropTarget,start:startAreaDrag}=useAreaDrag(dropArea);
   const dropClass=(kind:"area"|"child",name:string,id?:string)=>{const t=areaDropTarget;return t&&t.kind===kind&&t.name===name&&(kind==="area"||(t.kind==="child"&&t.id===id))?`drop-${(t as {pos:string}).pos}`:""};
-  async function createTodlyProject(name:string){if(!name.trim())return;setCreatingProject(true);setError("");try{const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"createTodlyProject",name})});const d=await r.json() as {error?:string;project?:TodlyProject};if(!r.ok||!d.project)throw Error(d.error||"Creazione non riuscita");setTodlyProjects(p=>[...p,d.project!]);setSelectedProject(d.project.id);setView("project");setMobileMenu(false);setProjectModal(false)}catch(e){setError(e instanceof Error?e.message:"Errore di creazione")}finally{setCreatingProject(false)}}
+  async function createTodlyProject(name:string){if(!name.trim())return;setCreatingProject(true);setError("");try{const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"createTodlyProject",name})});const d=await r.json() as {error?:string;project?:TodlyProject};if(!r.ok||!d.project)throw Error(d.error||"Creazione non riuscita");setTodlyProjects(p=>[...p,d.project!]);setSelectedProject(d.project.id);setView("project");setMobileMenu(false);setProjectModal(false)}catch(e){setError(e instanceof Error?e.message:"Errore di creazione")}finally{setCreatingProject(false)}}
   async function todlyProjectAction(action:"renameTodlyProject"|"pinTodlyProject"|"archiveTodlyProject"|"deleteTodlyProject",id:string,value?:boolean){
     setTodlyProjectMenu(null);
     const item=todlyProjects.find(p=>p.id===id);if(!item)return;
@@ -166,7 +199,7 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
     if(action==="deleteTodlyProject"&&!window.confirm(`Eliminare il progetto “${item.name}”? Le aree di lavoro e tutte le loro attività saranno conservate.`))return;
     setProjectActionBusy(true);setError("");
     try{
-      const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,id,name,value})});
+      const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,id,name,value})});
       const d=await r.json() as {error?:string;project?:TodlyProject};
       if(!r.ok)throw Error(d.error||"Operazione non riuscita");
       if(action==="deleteTodlyProject"){setTodlyProjects(items=>items.filter(p=>p.id!==id));if(selectedProject===id){setSelectedProject(null);setView("tasks");setProject("Tutte le aree")}}
@@ -182,11 +215,11 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
       setError("");
       setAreaSettings(old=>({...old,[name]:{...old[name],...(action==="pinProject"?{pinned:value}:{archived:value,pinned:false})}}));
       if(action==="archiveProject"&&project===name){setProject("Tutte le aree");setView("tasks")}
-      enqueue(`area:${name}`,async()=>{const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,from:name,value})});if(!r.ok){const d=await r.json().catch(()=>({})) as {error?:string};throw new Error(d.error||"Operazione non riuscita")}},()=>{},message=>{setError(message);void load(true)});
+      enqueue(`area:${name}`,async()=>{const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,from:name,value})});if(!r.ok){const d=await r.json().catch(()=>({})) as {error?:string};throw new Error(d.error||"Operazione non riuscita")}},()=>{},message=>{setError(message);void load(true)});
       return;
     }
     setAreaBusy(true);setError("");
-    try{const r=await fetch("/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,from:name,to,value})});const d=await r.json() as {error?:string};if(!r.ok)throw new Error(d.error||"Operazione non riuscita");
+    try{const r=await writeTasks({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,from:name,to,value})});const d=await r.json() as {error?:string};if(!r.ok)throw new Error(d.error||"Operazione non riuscita");
       if(action==="renameProject"){setTasks(items=>items.map(t=>t.project===name?{...t,project:to!}:t));setTodlyProjects(items=>items.map(p=>({...p,areaNames:[...new Set((p.areaNames??[]).map(n=>n===name?to!:n))]})));setAreaSettings(old=>{const next={...old,[to!]:old[name]??{}};delete next[name];return next});if(project===name)setProject(to!)}
       else if(action==="deleteProject"){setAreaSettings(old=>({...old,[name]:{...old[name],deleted:true}}));setTodlyProjects(items=>items.map(p=>({...p,areaNames:(p.areaNames??[]).filter(n=>n!==name)})));setTasks(items=>items.filter(t=>t.project!==name));if(project===name){setProject("Tutte le aree");setView("tasks")}}
       else {setAreaSettings(old=>({...old,[name]:{...old[name],...(action==="pinProject"?{pinned:value}:{archived:value,pinned:false})}}));if(action==="archiveProject"&&project===name){setProject("Tutte le aree");setView("tasks")}}
@@ -218,9 +251,10 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
       </nav>
         <div className="sidebar-bottom"><div className="user-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="user-info"><strong>{displayName.split("@")[0]}</strong><span>Il tuo account</span></div><button type="button" onClick={() => void signOut()} disabled={saving} className="logout" aria-label="Esci"><LogOut size={17}/></button></div>
     </aside>
+    {pullIndicator&&<div className={`pull-refresh-indicator ${pullIndicator.pane==="menu"?"in-menu":""}`} role="status">{pullIndicator.label}</div>}
     {areaDrag&&<div className="area-drag-ghost" style={{left:areaDrag.x+14,top:areaDrag.y+10}} aria-hidden="true">{areaDrag.source.area}</div>}
     {mobileMenu&&<button className="mobile-scrim" onClick={()=>setMobileMenu(false)} aria-label="Chiudi menu"/>}
-    <section className="main-area">
+    <section ref={mainRef} className="main-area">
       <header className="topbar"><button className="menu-toggle" onClick={()=>setMobileMenu(true)} aria-label="Apri menu"><Menu size={20}/></button><div className="breadcrumb"><button type="button" className="breadcrumb-link" onClick={()=>{setView("overview");setProject("Tutte le aree")}}>Il mio spazio</button><ChevronRight size={15}/>{parentTodlyProject&&<><button type="button" className="breadcrumb-link" onClick={()=>{setSelectedProject(parentTodlyProject.id);setView("project");setMobileMenu(false)}}>{parentTodlyProject.name}</button><ChevronRight size={15}/></>}<span>{heading}</span></div><div className="top-actions"><div className="top-date"><CalendarDays size={16}/>{today}</div></div></header>
       <div className="workspace">
         <div className="page-heading"><div><div className="eyebrow muted-eyebrow">{view==="overview"?today.toUpperCase():"IL TUO LAVORO, IN ORDINE"}</div><h1>{heading}</h1><p>{view==="overview"?"Una vista chiara di quello che hai in corso.":"Ritrova tutto, senza dover cercare tra i fogli."}</p></div><button className="primary-button add-task-button" aria-label="Aggiungi attività" title="Aggiungi attività" onClick={()=>openEditor()}><Plus size={17} aria-hidden="true"/><span className="add-task-label">Aggiungi attività</span></button><button type="button" className="export-button" aria-label="Esporta attività" title="Esporta attività" onClick={() => exportTasksXlsx(view==="project"?projectTasks:view === "overview" || project === "Tutte le aree" ? tasks : tasks.filter(task => task.project === project))}><Download size={17} aria-hidden="true"/><span>Esporta</span></button></div>
@@ -264,7 +298,7 @@ export function Dashboard({displayName,initialTasks,initialAreaSettings,initialP
     {areaModal&&<AreaModal busy={areaBusy} onClose={()=>{if(!areaBusy)setAreaModal(false)}} onCreate={async(name,color)=>{
       setAreaBusy(true);
       try {
-        const response=await fetch("/api/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"createProject",name,color,projectId:areaModalParent})});
+        const response=await writeTasks({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"createProject",name,color,projectId:areaModalParent})});
         const data=await response.json() as {error?:string;project?:string;settings?:AreaSettings[string];parent?:TodlyProject};
         if(!response.ok||!data.project||!data.settings)throw new Error(data.error||"Non riesco a creare l’area. Riprova.");
         setAreaSettings(old=>({...old,[data.project!]:data.settings!}));if(data.parent)setTodlyProjects(items=>items.map(p=>p.id===data.parent!.id?data.parent!:p));setProject(data.project);setView("tasks");setStatus("Tutte");setQuery("");setTaskSort(null);setPriorityFilter("Tutte");setArchivedTasks(false);setMobileMenu(false);setAreaModal(false);

@@ -83,6 +83,7 @@ const request = body => new Request('https://todly.example/api/auth', { method: 
   const ssr = require('@supabase/ssr');
   const runtime = load('worker.ts', {
     './lib/auth-config': config, './lib/auth-context': auth,
+    './lib/chatgpt-plugin': load('lib/chatgpt-plugin.ts', { './auth-context': auth, './task-store': {} }),
     '@supabase/ssr': { ...ssr, createServerClient: (_url, _key, options) => {
       options.cookies.setAll([{ name: 'session-part', value: 'test-session', options: { maxAge: 3600 } }]);
       return { auth: { getUser: async () => verified('real-user') } };

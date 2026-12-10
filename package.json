@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "deploy": "wrangler deploy --config dist/server/wrangler.json",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/test-account-isolation.cjs && node scripts/test-auth.cjs",
+    "test": "node scripts/test-account-isolation.cjs && node scripts/test-auth.cjs && node scripts/test-pull-refresh.cjs",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "db:generate": "drizzle-kit generate"
